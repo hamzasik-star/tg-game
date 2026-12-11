@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head> 
+<meta charset="UTF-8">
+<title>Стрельба по мишеням</title>
+<script src="https://telegram.org/js/telegram-web-app.js"></script>
+<style>
+    body {
+        margin: 0;
+        display: flex;
+        justify-content: center;
+        align-items: center;
+        height: 100vh;
+        background: #1a1a2e;
+        font-family: Arial, sans-serif;
+        flex-direction: column;
+        user-select: none;
+    }
+    #game {
+        position: relative;
+        border-radius: 10px;
+        overflow: hidden;
+        box-shadow: 0 0 30px rgba(0,0,0,0.8);
+        cursor: crosshair;
+    }
+    canvas {
+        display: block;
+        background: linear-gradient(#87ceeb, #c8e6f5);
+    }
+    #hud {
+        position: absolute;
+        top: 10px;
+        left: 10px;
+        color: white;
+        font-size: 20px;
+        font-weight: bold;
+        text-shadow: 2px 2px 4px rgba(0,0,0,0.7);
+        pointer-events: none;
+    }
+    #restart {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        padding: 15px 30px;
+        font-size: 20px;
+        background: #e94560;
+        color: white;
+        border: none;
+        border-radius: 10px;
+        cursor: pointer;
+        display: none;
+        box-shadow: 0 4px 10px rgba(0,0,0,0.4);
+    }
+    #restart:hover { background: #ff5773; }
+    #gameover {
+        position: absolute;
+        top: 40%;
+        left: 50%;
+        transform: translate(-50%, -50%);
+        color: #fff;
+        font-size: 40px;
+        font-weight: bold;
+        text-shadow: 3px 3px 6px rgba(0,0,0,0.8);
+        display: none;
+        text-align: center;
+    }
+</style>
+</head>
+<body>
+<div id="game">
+    <canvas id="canvas" width="800" height="500"></canvas>
+    <div id="hud">
+        <div>Очки: <span id="score">0</span></div>
+        <div>Время: <span id="time">30</span>с</div>
+        <div>Промахи: <span id="misses">0</span>/10</div>
+    </div>
+    <div id="gameover">Игра окончена!</div>
+    <button id="restart">Играть снова</button>
+</div>
+
+<script>
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const scoreEl = document.getElementById('score');
+const timeEl = document.getElementById('time');
+const missesEl = document.getElementById('misses');
+const gameoverEl = document.getElementById('gameover');
+const restartBtn = document.getElementById('restart');
+
+const W = canvas.width;
+const H = canvas.height;
+
+let targets = [];
+let score = 0;
+let misses = 0;
+let timeLeft = 30;
+let running = true;
+let lastSpawn = 0;
+let spawnInterval = 800; // мс
+let lastTime = 0;
+let timerAcc = 0;
+
+const MAX_MISSES = 10;
+
+// Хитмарки (эффекты попадания)
+let effects = [];
+
+function spawnTarget() {
+    const radius = 25 + Math.random() * 20;
+    const x = radius + 20 + Math.random() * (W - 2 * radius - 40);
+    const y = radius + 80 + Math.random() * (H - 2 * radius - 100);
+    const speedX = (Math.random() - 0.5) * 3;
+    const speedY = (Math.random() - 0.5) * 2;
+    targets.push({
+        x, y, radius,
+        speedX, speedY,
+        color: `hsl(${Math.random() * 360}, 70%, 50%)`,
+        ttl: 4000, // время жизни 4 сек
+        born: performance.now()
+    });
+}
+
+function drawTarget(t) {
+    // Внешнее кольцо
+    ctx.beginPath();
+    ctx.arc(t.x, t.y, t.radius, 0, Math.PI * 2);
+    ctx.fillStyle = t.color;
+    ctx.fill();
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = '#fff';
+    ctx.stroke();
+
+    // Среднее кольцо
+    ctx.beginPath();
+    ctx.arc(t.x, t.y, t.radius * 0.65, 0, Math.PI * 2);
+    ctx.fillStyle = '#fff';
+    ctx.fill();
+
+    // Центр
+    ctx.beginPath();
+    ctx.arc(t.x, t.y, t.radius * 0.3, 0, Math.PI * 2);
+    ctx.fillStyle = t.color;
+    ctx.fill();
+}
+
+function updateHUD() {
+    scoreEl.textContent = score;
+    timeEl.textContent = Math.ceil(timeLeft);
+    missesEl.textContent = misses;
+}
+
+function resetGame() {
+    targets = [];
+    effects = [];
+    score = 0;
+    misses = 0;
+    timeLeft = 30;
+    running = true;
+    lastSpawn = performance.now();
+    lastTime = performance.now();
+    timerAcc = 0;
+    gameoverEl.style.display = 'none';
+    restartBtn.style.display = 'none';
+    updateHUD();
+}
+
+function gameOver() {
+    running = false;
+    gameoverEl.textContent = `Игра окончена! Очки: ${score}`;
+    gameoverEl.style.display = 'block';
+    restartBtn.style.display = 'block';
+}
+
+// Обработка кликов
+canvas.addEventListener('mousedown', (e) => {
+    if (!running) return;
+    const rect = canvas.getBoundingClientRect();
+    const scaleX = canvas.width / rect.width;
+    const scaleY = canvas.height / rect.height;
+    const mx = (e.clientX - rect.left) * scaleX;
+    const my = (e.clientY - rect.top) * scaleY;
+
+    let hit = false;
+    // Идём с конца: верхние мишени в приоритете
+    for (let i = targets.length - 1; i >= 0; i--) {
+        const t = targets[i];
+        const dx = mx - t.x;
+        const dy = my - t.y;
+        if (dx * dx + dy * dy <= t.radius * t.radius) {
+            // Попадание
+            const points = Math.max(1, Math.round(100 / t.radius * 10));
+            score += points;
+            effects.push({ x: t.x, y: t.y, life: 400, points });
+            targets.splice(i, 1);
+            hit = true;
+            break;
+        }
+    }
+    if (!hit) {
+        misses++;
+        if (misses >= MAX_MISSES) gameOver();
+    }
+    updateHUD();
+});
+
+restartBtn.addEventListener('click', resetGame);
+
+function gameLoop(now) {
+    const dt = now - lastTime;
+    lastTime = now;
+
+    if (running) {
+        // Таймер
+        timerAcc += dt;
+        if (timerAcc >= 1000) {
+            timerAcc -= 1000;
+            timeLeft--;
+            if (timeLeft <= 0) {
+                timeLeft = 0;
+                updateHUD();
+                gameOver();
+            }
+            updateHUD();
+        }
+
+        // Спавн мишеней
+        if (now - lastSpawn > spawnInterval && running) {
+            spawnTarget();
+            lastSpawn = now;
+            // Ускоряем спавн со временем
+            spawnInterval = Math.max(300, 800 - (30 - timeLeft) * 15);
+        }
+
+        // Движение мишеней
+        for (let i = targets.length - 1; i >= 0; i--) {
+            const t = targets[i];
+            t.x += t.speedX;
+            t.y += t.speedY;
+
+            // Отскок от стен
+            if (t.x - t.radius < 0 || t.x + t.radius > W) t.speedX *= -1;
+            if (t.y - t.radius < 60 || t.y + t.radius > H) t.speedY *= -1;
+
+            t.x = Math.max(t.radius, Math.min(W - t.radius, t.x));
+            t.y = Math.max(t.radius + 55, Math.min(H - t.radius, t.y));
+
+            // Удаление по времени жизни
+            if (now - t.born > t.ttl) {
+                targets.splice(i, 1);
+            }
+        }
+    }
+
+    // Эффекты
+    for (let i = effects.length - 1; i >= 0; i--) {
+        effects[i].life -= dt;
+        if (effects[i].life <= 0) effects.splice(i, 1);
+    }
+
+    // Рендер
+    ctx.clearRect(0, 0, W, H);
+
+    // Земля
+    ctx.fillStyle = '#6ab04c';
+    ctx.fillRect(0, H - 40, W, 40);
+    // Трава
+    ctx.fillStyle = '#4a8c34';
+    for (let i = 0; i < W; i += 20) {
+        ctx.fillRect(i, H - 45, 10, 8);
+    }
+
+    // Мишени
+    targets.forEach(drawTarget);
+
+    // Эффекты попадания
+    effects.forEach(ef => {
+        const alpha = ef.life / 400;
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = '#ffe600';
+        ctx.font = 'bold 28px Arial';
+        ctx.textAlign = 'center';
+        ctx.fillText(`+${ef.points}`, ef.x, ef.y - (1 - alpha) * 40);
+        ctx.globalAlpha = 1;
+    });
+
+    requestAnimationFrame(gameLoop);
+}
+
+resetGame();
+requestAnimationFrame(gameLoop);
+</script>
+</body>
+</html>#7D85FF
